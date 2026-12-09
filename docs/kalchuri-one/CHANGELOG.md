@@ -1,5 +1,12 @@
 # Changelog
 
+## 2026-12-09 — Ref code on every WhatsApp message (except login OTP)
+
+- Owner's rule: every WhatsApp message carries a unique `Ref:` line; only the login OTP does not.
+- Migration `shok_45_ref_on_every_whatsapp`: the three direct senders that lacked it (`shok_send_whatsapp`, `notify_admin_whatsapp`, `notify_whatsapp_phone` — admin alerts, twice-daily digest, approval / rejection notices, approval welcome) now pass `unique_code: "ref"` to Vivid Relay. Letters / notices, phone welcomes and reminders already had it.
+- `comms-worker`: Ref is added on Meta Cloud free-text and captions too (templates cannot be changed); messages with `purpose = authentication` get none on either provider.
+- Check: `supabase/checks/wa_ref.sql`. In new code that sends WhatsApp, always add the Ref (relay: `unique_code: "ref"`) unless it is an OTP.
+
 ## 2026-11-21 — Forest page: Latin search and "My family"
 
 - `/shok/forest` search now matches a name typed in English letters with its Hindi form (`src/family/hindi.ts`: `toHindi`, `normName`, a copy of the Shokpatra app's `js/hindi.js` + `normName` — keep in step).

@@ -13,13 +13,19 @@ const json = (b: unknown, s = 200) => new Response(JSON.stringify(b), { status: 
 const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 type Channel = { id: string; organization_id: string; kind: string; provider: string; config: Record<string, string>; secret: string | null; gap_min_s: number; gap_max_s: number; status: string };
-type Msg = { id: string; channel_id: string; kind: string; to_contact: string; to_name: string | null; subject: string | null; body: string; media: { type: string; bucket?: string; path?: string; url?: string; filename?: string }[]; meta_template: Record<string, unknown> | null; attempts: number };
+type Msg = { id: string; channel_id: string; kind: string; to_contact: string; to_name: string | null; subject: string | null; body: string; media: { type: string; bucket?: string; path?: string; url?: string; filename?: string }[]; meta_template: Record<string, unknown> | null; attempts: number; purpose?: string };
 type SendResult = { ok: boolean; id?: string; error?: string; fatal?: boolean };
 
 function uniqueRef() {
   const b = new Uint32Array(2); crypto.getRandomValues(b);
   const L = "ABCDEFGHJKLMNPQRSTUVWXYZ";
   return `Ref: ${L[b[0] % 24]}${L[(b[0] >> 8) % 24]}${L[(b[0] >> 16) % 24]}-${String(100000 + (b[1] % 900000))}`;
+}
+
+/** हर WhatsApp संदेश के नीचे अलग Ref कोड (एक जैसे संदेश न जाएँ); लॉगिन OTP (purpose authentication) में नहीं। */
+function withRef(m: Msg): string {
+  const t = m.body.trimEnd();
+  return m.purpose === "authentication" ? t : t + "\n\n" + uniqueRef();
 }
 
 async function mediaUrl(db: ReturnType<typeof createClient>, m: Msg["media"][number]): Promise<string | null> {
@@ -34,7 +40,7 @@ async function mediaUrl(db: ReturnType<typeof createClient>, m: Msg["media"][num
 async function sendRelay(db: ReturnType<typeof createClient>, ch: Channel, m: Msg): Promise<SendResult> {
   const relay = (ch.config.relay_url || "").replace(/\/+$/, ""), session = ch.config.session || "";
   if (!relay || !session || !ch.secret) return { ok: false, fatal: true, error: "Vivid Relay channel is not fully configured (URL, session, API key)" };
-  const body: Record<string, unknown> = { to: m.to_contact, text: m.body.trimEnd() + "\n\n" + uniqueRef() };
+  const body: Record<string, unknown> = { to: m.to_contact, text: withRef(m) };
   const first = m.media[0];
   if (first) { const url = await mediaUrl(db, first); if (url) body.media = { type: first.type === "document" ? "document" : "image", url, filename: first.filename }; }
   try {
@@ -60,10 +66,10 @@ async function sendMeta(db: ReturnType<typeof createClient>, ch: Channel, m: Msg
     const url = await mediaUrl(db, first);
     if (!url) return { ok: false, error: "Media URL could not be created" };
     payload = first.type === "document"
-      ? { messaging_product: "whatsapp", to: m.to_contact, type: "document", document: { link: url, caption: m.body.slice(0, 1000), filename: first.filename ?? "document.pdf" } }
-      : { messaging_product: "whatsapp", to: m.to_contact, type: "image", image: { link: url, caption: m.body.slice(0, 1000) } };
+      ? { messaging_product: "whatsapp", to: m.to_contact, type: "document", document: { link: url, caption: withRef({ ...m, body: m.body.slice(0, 1000) }), filename: first.filename ?? "document.pdf" } }
+      : { messaging_product: "whatsapp", to: m.to_contact, type: "image", image: { link: url, caption: withRef({ ...m, body: m.body.slice(0, 1000) }) } };
   } else {
-    payload = { messaging_product: "whatsapp", to: m.to_contact, type: "text", text: { body: m.body, preview_url: true } };
+    payload = { messaging_product: "whatsapp", to: m.to_contact, type: "text", text: { body: withRef(m), preview_url: true } };
   }
   try {
     const r = await fetch(`https://graph.facebook.com/v21.0/${pn}/messages`, {
