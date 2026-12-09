@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-09 — Shok letters: sending pace (shok_46)
+
+- Cause of the 24-hour restriction on the sender number: `send-letters` capped the maximum gap at 25 s, so the 30–90 s setting was ignored (74 notices in ~50 minutes).
+- `send-letters`: gap setting honoured up to 3600 s (`letters.next_send_at` carries a gap across runs); hourly and daily caps on the owner's gateway (`send_hourly_cap` 30, `send_daily_cap` 200); a restriction-like relay error pauses the letter for 6 hours without failing recipients.
+- Migration `shok_46_send_pacing`: column, cap settings, gap raised to 60–150 s, welcomes 1 per run and 40 a day, queued letters paused for 24 hours.
+
 ## 2026-12-09 — Ref code on every WhatsApp message (except login OTP)
 
 - Owner's rule: every WhatsApp message carries a unique `Ref:` line; only the login OTP does not.

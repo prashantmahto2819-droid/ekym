@@ -74,6 +74,8 @@ async function work(db: Db, baseCfg: Cfg, letterId: string) {
     .eq("id", letterId).in("status", ["queued", "sending"]).or(`lock_until.is.null,lock_until.lt.${now.toISOString()}`).select("*");
   const letter = got?.[0];
   if (!letter) return;
+  // रफ़्तार की रोक: अगला संदेश इस समय से पहले नहीं (लंबा अंतराल, घंटे / दिन की सीमा, या नंबर पर रोक के बाद का ठहराव)
+  if (letter.next_send_at && new Date(String(letter.next_send_at)) > now) { await db.from("letters").update({ lock_until: null }).eq("id", letterId); return; }
   const cfg = await cfgForOrg(db, baseCfg, (letter as { organization_id?: string | null }).organization_id ?? null);
   const relay = (cfg.relay_url || "").replace(/\/+$/, "");
   const key = cfg.relay_key || "";
@@ -85,8 +87,17 @@ async function work(db: Db, baseCfg: Cfg, letterId: string) {
   let backup = String((cfg.relay_url === baseCfg.relay_url ? b.relay_session_backup : own.relay_session_backup) || "").trim();
   if (backup === session) backup = "";
   const relayHeaders = { Authorization: `Bearer ${key}`, "Content-Type": "application/json", "X-Requested-With": "vivid" };
-  const gapMin = Math.max(3, Number(cfg.gap_min) || 6);
-  const gapMax = Math.min(25, Math.max(gapMin + 1, Number(cfg.gap_max) || 14));
+  // अंतराल सेटिंग जितना ही रहता है (पहले 25 सेकंड से ऊपर की सेटिंग मानी नहीं जाती थी)। जो अंतराल इस बार की दौड़ में
+  // न समाए, उसके लिए letters.next_send_at लिखकर रुक जाते हैं; अगला मिनट-टिक वहीं से आगे बढ़ता है।
+  const gapMin = Math.min(3600, Math.max(3, Number(cfg.gap_min) || 6));
+  const gapMax = Math.min(3600, Math.max(gapMin + 1, Number(cfg.gap_max) || 14));
+  // घंटे और दिन की सीमा: सिर्फ़ मालिक के अपने गेटवे पर (संस्था के अपने चैनल की सीमा वहीं तय होती है)
+  const ownGateway = cfg.relay_url === baseCfg.relay_url;
+  const hourCap = ownGateway ? Math.max(0, Number(b.send_hourly_cap) || 0) : 0;
+  const dayCap = ownGateway ? Math.max(0, Number(b.send_daily_cap) || 0) : 0;
+  const sentSince = async (ms: number) => (await db.from("letter_recipients").select("id", { count: "exact", head: true }).eq("status", "sent").gt("sent_at", new Date(Date.now() - ms).toISOString())).count ?? 0;
+  const hhmm = (d: Date) => new Intl.DateTimeFormat("hi-IN", { timeZone: "Asia/Kolkata", hour: "2-digit", minute: "2-digit", hour12: false }).format(d);
+  let waitUntil: Date | null = null, note: string | null = null;
 
   let fatal: string | null = null;
   try {
@@ -98,6 +109,8 @@ async function work(db: Db, baseCfg: Cfg, letterId: string) {
     while (Date.now() - start < BUDGET_MS) {
       const { data: next } = await db.from("letter_recipients").select("id").eq("letter_id", letterId).eq("status", "queued").order("created_at").order("id").limit(1);
       if (!next?.length) break;
+      if (dayCap && (await sentSince(24 * 3600_000)) >= dayCap) { waitUntil = new Date(Date.now() + 30 * 60_000); note = `रफ़्तार की सीमा: 24 घंटे में ${dayCap} संदेश जा चुके हैं। बाकी अपने आप बाद में जाएँगे (अगली कोशिश ${hhmm(waitUntil)} के बाद)।`; break; }
+      if (hourCap && (await sentSince(3600_000)) >= hourCap) { waitUntil = new Date(Date.now() + 10 * 60_000); note = `रफ़्तार की सीमा: इस घंटे ${hourCap} संदेश जा चुके हैं। बाकी अपने आप जाएँगे (अगली कोशिश ${hhmm(waitUntil)} के बाद)।`; break; }
       const { data: cl } = await db.from("letter_recipients").update({ status: "sending" }).eq("id", next[0].id).eq("status", "queued").select("*");
       const r = cl?.[0] as Record<string, string | number | null> | undefined;
       if (!r) continue;
@@ -129,6 +142,11 @@ async function work(db: Db, baseCfg: Cfg, letterId: string) {
           if (ok && j.message && typeof j.message.id === "string") waId = j.message.id; // पहुँचा / पढ़ा की रसीद इसी id से जुड़ती है
           if (!ok) err = (j.error || `HTTP ${res.status}`).toString().slice(0, 300);
           if (res.status === 401 || res.status === 402 || res.status === 403) fatal = `Vivid Relay: ${err}`;
+          // WhatsApp ने नंबर पर रोक लगाई (403 / 429 / restricted / spam): पाने वाले को असफल नहीं करते, 6 घंटे रुकते हैं
+          if (!ok && /\b(403|429)\b|restrict|rate.?over|rate.?limit|spam|temporar(il)?y (banned|blocked)/i.test(err)) {
+            waitUntil = new Date(Date.now() + 6 * 3600_000);
+            fatal = `WhatsApp ने भेजने वाले नंबर (${session}) पर रोक लगाई है (${err.slice(0, 80)})। भेजना ${hhmm(waitUntil)} तक अपने आप रुका है; पत्र कतार में सुरक्षित हैं। सेटिंग में अंतराल बढ़ाइए।`;
+          }
           // भेजने वाला नंबर ही जुड़ा नहीं है: यह पाने वाले की गलती नहीं, इसलिए पत्र को असफल नहीं करते
           down = !ok && (res.status === 503 || res.status === 404) && /not_connected|session_not_found|not connected|not found/i.test(err + " " + (j.code || ""));
         } catch (e) { err = (e as Error).message.slice(0, 300); }
@@ -157,14 +175,15 @@ async function work(db: Db, baseCfg: Cfg, letterId: string) {
         attempts: Number(r.attempts || 0) + 1, sent_at: ok ? new Date().toISOString() : null,
         ...(ok && waId ? { wa_message_id: waId } : {}),
       }).eq("id", r.id);
-      if (Date.now() - start + gapMax * 1000 < BUDGET_MS) await sleep((gapMin + Math.random() * (gapMax - gapMin)) * 1000);
-      else break;
+      const gap = (gapMin + Math.random() * (gapMax - gapMin)) * 1000;
+      if (Date.now() - start + gap < BUDGET_MS - 15_000) await sleep(gap);
+      else { waitUntil = new Date(Date.now() + gap); break; }
     }
   } catch (e) { fatal = (e as Error).message; }
   finally {
     const c = await counts(db, letterId);
     const remaining = (c.queued || 0) + (c.sending || 0);
-    const patch: Record<string, unknown> = { lock_until: null, last_error: fatal };
+    const patch: Record<string, unknown> = { lock_until: null, last_error: fatal ?? note, next_send_at: waitUntil ? waitUntil.toISOString() : null };
     if (!fatal) patch.status = remaining === 0 ? ((c.sent || 0) === 0 && (c.failed || 0) > 0 ? "failed" : "done") : "sending";
     await db.from("letters").update(patch).eq("id", letterId);
   }
@@ -172,9 +191,11 @@ async function work(db: Db, baseCfg: Cfg, letterId: string) {
 
 /** Oldest approved letter that still has unsent recipients and is not being worked on. */
 async function pickLetter(db: Db): Promise<string | null> {
-  const { data } = await db.from("letters").select("id,lock_until").in("status", ["queued", "sending"]).order("created_at").limit(20);
+  const { data } = await db.from("letters").select("id,lock_until,next_send_at").in("status", ["queued", "sending"]).order("created_at").limit(20);
   for (const l of data ?? []) {
     if (l.lock_until && new Date(l.lock_until) > new Date()) continue;
+    // यह पत्र अभी ठहरा है। एक ही नंबर से जाते हैं, इसलिए पीछे वाले पत्र भी इसके आगे नहीं निकलते।
+    if (l.next_send_at && new Date(l.next_send_at) > new Date()) return null;
     const c = await counts(db, l.id);
     if ((c.queued || 0) + (c.sending || 0) > 0) return l.id;
   }
