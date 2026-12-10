@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-10 — Cancel a letter / notice that is queued or being sent (shok_47)
+
+- RPC `shok_letter_cancel(letter)` (creator, Shokpatra admin, or the organization's `family.manage` admin): the remaining queued / sending recipients are marked failed with "भेजना रद्द किया गया", the letter becomes `done` (or `failed` if nothing had gone), `letters.cancelled_at / cancelled_by` are set. Sent messages cannot be recalled.
+- `send-letters`: a cancelled letter is never retried and a running worker no longer overwrites its status.
+- Buttons: Shokpatra "भेजे गए पत्र व संदेश" card and Kalchuri One Admin → Shok letters ("Cancel sending").
+
 ## 2026-12-09 — Shok letters: sending pace (shok_46)
 
 - Cause of the 24-hour restriction on the sender number: `send-letters` capped the maximum gap at 25 s, so the 30–90 s setting was ignored (74 notices in ~50 minutes).

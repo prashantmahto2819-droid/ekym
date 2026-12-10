@@ -14,7 +14,7 @@ import { supabase } from "@/integrations/supabase/client";
 
 export const Route = createFileRoute("/_authenticated/admin/shok/")({ component: ShokList });
 
-type Letter = { id: string; deceased_name: string; death_date: string | null; ceremony_date: string | null; venue: string | null; status: string; created_at: string; created_by: string; admin_note: string | null; last_error: string | null; letter_recipients: { status: string; delivered_at?: string | null; read_at?: string | null }[] };
+type Letter = { id: string; deceased_name: string; death_date: string | null; ceremony_date: string | null; venue: string | null; status: string; created_at: string; created_by: string; admin_note: string | null; last_error: string | null; cancelled_at?: string | null; letter_recipients: { status: string; delivered_at?: string | null; read_at?: string | null }[] };
 
 const dmy = (iso: string | null) => (iso ? iso.split("-").reverse().join(".") : "—");
 
@@ -30,7 +30,7 @@ function ShokList() {
     queryKey: ["shok_letters", limit],
     enabled: ctx.data?.approved === true,
     refetchInterval: 15000,
-    queryFn: async () => { const { data, error } = await (supabase as unknown as SupabaseClient).from("letters").select("id,deceased_name,death_date,ceremony_date,venue,status,created_at,created_by,admin_note,last_error,letter_recipients(status,delivered_at,read_at)").order("created_at", { ascending: false }).limit(limit); if (error) throw error; return (data ?? []) as unknown as Letter[]; },
+    queryFn: async () => { const { data, error } = await (supabase as unknown as SupabaseClient).from("letters").select("id,deceased_name,death_date,ceremony_date,venue,status,created_at,created_by,admin_note,last_error,cancelled_at,letter_recipients(status,delivered_at,read_at)").order("created_at", { ascending: false }).limit(limit); if (error) throw error; return (data ?? []) as unknown as Letter[]; },
     placeholderData: (prev) => prev,
   });
   const isAdmin = !!ctx.data?.shok_admin;
@@ -46,6 +46,10 @@ function ShokList() {
       const r = await rpc<{ ok: boolean; by?: string; status?: string }>("decide_letter", { p_id: l.id, p_status: approve ? "approved" : "rejected", p_note: note });
       if (!r.ok) throw new Error(DecidedMsg(r, L));
     });
+  }
+  async function cancel(l: Letter, left: number) {
+    if (!confirm(L ? `बाकी ${left} संदेश रद्द करें? जो जा चुके वे वापस नहीं होंगे; यह बदला नहीं जा सकता।` : `Cancel the remaining ${left} messages? Messages already sent cannot be recalled, and this cannot be undone.`)) return;
+    await act(l.id, L ? "भेजना रद्द हुआ" : "Sending cancelled", async () => { await rpc<{ ok: boolean }>("shok_letter_cancel", { p_letter: l.id }); });
   }
   async function retry(l: Letter) {
     await act(l.id, L ? "असफल संदेश दोबारा कतार में" : "Failed messages re-queued", async () => {
@@ -83,7 +87,8 @@ function ShokList() {
                 <td className="p-2">
                   <div className="flex flex-wrap gap-1">
                     {isAdmin && l.status === "pending_approval" ? <><Button size="sm" onClick={() => decide(l, true)} disabled={busy === l.id}>{L ? "मंज़ूर" : "Approve"}</Button><Button size="sm" variant="outline" onClick={() => decide(l, false)} disabled={busy === l.id}>{L ? "अस्वीकार" : "Reject"}</Button></> : null}
-                    {c.failed > 0 && ["done", "failed", "sending", "queued"].includes(l.status) ? <Button size="sm" variant="outline" onClick={() => retry(l)} disabled={busy === l.id}>{L ? "असफल दोबारा" : "Retry failed"}</Button> : null}
+                    {c.left > 0 && ["sending", "queued", "pending_approval"].includes(l.status) ? <Button size="sm" variant="destructive" onClick={() => cancel(l, c.left)} disabled={busy === l.id}>{L ? "भेजना रद्द करें" : "Cancel sending"}</Button> : null}
+                    {c.failed > 0 && !l.cancelled_at && ["done", "failed", "sending", "queued"].includes(l.status) ? <Button size="sm" variant="outline" onClick={() => retry(l)} disabled={busy === l.id}>{L ? "असफल दोबारा" : "Retry failed"}</Button> : null}
                     {l.status === "draft" ? <Button size="sm" variant="ghost" onClick={() => { if (confirm(L ? "ड्राफ़्ट हटाएँ?" : "Delete draft?")) act(l.id, L ? "हटाया" : "Deleted", async () => { const { error } = await supabase.from("letters").delete().eq("id", l.id); if (error) throw error; }); }}>{L ? "हटाएँ" : "Delete"}</Button> : null}
                     {c.total > 0 ? <Button size="sm" variant="outline" onClick={() => setDetail(l)}>{L ? "विवरण" : "Details"}</Button> : null}
                     <Button asChild size="sm" variant="ghost"><a href="https://shokpatra.kalchuri.org/app.html#/letters" target="_blank" rel="noreferrer">↗</a></Button>

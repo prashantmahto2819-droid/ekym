@@ -185,7 +185,9 @@ async function work(db: Db, baseCfg: Cfg, letterId: string) {
     const remaining = (c.queued || 0) + (c.sending || 0);
     const patch: Record<string, unknown> = { lock_until: null, last_error: fatal ?? note, next_send_at: waitUntil ? waitUntil.toISOString() : null };
     if (!fatal) patch.status = remaining === 0 ? ((c.sent || 0) === 0 && (c.failed || 0) > 0 ? "failed" : "done") : "sending";
-    await db.from("letters").update(patch).eq("id", letterId);
+    // बीच में रद्द किया गया पत्र (shok_letter_cancel): उसकी स्थिति और सूचना वैसी ही रहने देते हैं
+    await db.from("letters").update(patch).eq("id", letterId).is("cancelled_at", null);
+    await db.from("letters").update({ lock_until: null }).eq("id", letterId).not("cancelled_at", "is", null);
   }
 }
 
@@ -263,6 +265,8 @@ Deno.serve(async (req) => {
     if (!["queued", "sending", "done", "failed"].includes(letter.status)) return json({ ok: false, error: "यह पत्र अभी मंज़ूर नहीं हुआ है।" }, 400);
 
     if (action === "retry") {
+      const { data: lc } = await db.from("letters").select("cancelled_at").eq("id", letterId).maybeSingle();
+      if (lc?.cancelled_at) return json({ ok: false, error: "यह भेजना रद्द किया जा चुका है; रद्द किए गए संदेश दोबारा नहीं भेजे जाते। ज़रूरत हो तो नया संदेश बनाइए।" });
       await db.from("letter_recipients").update({ status: "queued", error: null }).eq("letter_id", letterId).eq("status", "failed");
       await db.from("letters").update({ status: "queued", last_error: null }).eq("id", letterId);
       background(work(db, cfg, letterId)); // instant start; the server timer keeps going afterwards
