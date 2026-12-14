@@ -1,5 +1,11 @@
 # Changelog
 
+## 2026-12-14 — One message per phone number per letter (shok_48)
+
+- Owner's rule: a condolence letter / notice reaches one mobile number only once. Before, members without their own number were routed to a son / head / family number, so one phone could get several cards of the same letter.
+- Migration `shok_48_one_message_per_phone`: statement trigger on `letter_recipients` keeps one row per (letter, phone) — the number's own holder first, then the head, then the earliest; a row already sent / sending always stays. A later re-route onto a phone that already has the letter is marked failed instead of sent twice. Check: `supabase/checks/one_per_phone.sql`.
+- Send pages (Shokpatra `send.js`, Kalchuri One `admin.shok.send.tsx`) render images only for the rows that remain.
+
 ## 2026-12-10 — Cancel a letter / notice that is queued or being sent (shok_47)
 
 - RPC `shok_letter_cancel(letter)` (creator, Shokpatra admin, or the organization's `family.manage` admin): the remaining queued / sending recipients are marked failed with "भेजना रद्द किया गया", the letter becomes `done` (or `failed` if nothing had gone), `letters.cancelled_at / cancelled_by` are set. Sent messages cannot be recalled.

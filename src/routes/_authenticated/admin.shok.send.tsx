@@ -147,8 +147,12 @@ function ShokSend() {
         await supabase.from("letters").update({ base_image_path: path } as never).eq("id", letterId);
       }
       setProgress({ pct: 5, text: L ? "सूची बन रही है…" : "Creating recipient list…" });
-      const recips = await rpc<{ recipient_id: string; member_id: string; recipient_name: string; father_name: string | null; village_name: string | null }[]>("create_letter_recipients", { p_letter_id: letterId, p_member_ids: [...picked], p_allow_repeat: allowRepeat });
-      const skipped = picked.size - (recips?.length ?? 0);
+      const made = await rpc<{ recipient_id: string; member_id: string; recipient_name: string; father_name: string | null; village_name: string | null }[]>("create_letter_recipients", { p_letter_id: letterId, p_member_ids: [...picked], p_allow_repeat: allowRepeat });
+      const skipped = picked.size - (made?.length ?? 0);
+      // एक नंबर पर एक ही बार (shok_48): सर्वर दोहराए नंबर वाली पंक्तियाँ हटा देता है; जो बची हैं उन्हीं की फोटो बनती है
+      const { data: left } = await (supabase as unknown as { from: (t: string) => { select: (c: string) => { eq: (c: string, v: string) => { limit: (n: number) => Promise<{ data: { id: string }[] | null }> } } } }).from("letter_recipients").select("id").eq("letter_id", letterId).limit(5000);
+      const alive = new Set((left ?? []).map((r) => r.id));
+      const recips = (made ?? []).filter((r) => alive.has(r.recipient_id));
       if (!recips?.length) throw new Error(L ? "चुने हुए सभी लोगों को यही पत्र पहले भेजा जा चुका है।" : "Everyone selected already received this letter.");
       if (hasImage) {
         let done = 0; const queue = [...recips];
